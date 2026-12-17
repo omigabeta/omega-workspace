@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Omega Workspace</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0e14;color:#e6e9ef;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+  #boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;text-align:center;padding:24px}
+  .logo{width:68px;height:68px;border-radius:18px;background:linear-gradient(135deg,#2ee6c5,#3d8bff);display:flex;align-items:center;justify-content:center;font-size:36px;font-weight:800;color:#07121a;box-shadow:0 10px 30px rgba(45,230,197,.25)}
+  .ttl{font-size:20px;font-weight:700}
+  .sub{font-size:13px;color:#9aa4b2;min-height:18px}
+  .bar{width:200px;height:4px;border-radius:3px;background:#1b2230;overflow:hidden;position:relative}
+  .bar>i{position:absolute;inset:0;width:40%;background:linear-gradient(90deg,#2ee6c5,#3d8bff);border-radius:3px;animation:sl 1.1s ease-in-out infinite}
+  @keyframes sl{0%{left:-40%}100%{left:100%}}
+  .err .sub{color:#e8b84b}
+  button{margin-top:6px;background:#3b82f6;color:#fff;border:0;border-radius:9px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer}
+  a.lnk{color:#6aa6ff;font-size:12px;text-decoration:none}
+</style>
+</head>
+<body>
+  <div id="boot">
+    <div class="logo">&#937;</div>
+    <div class="ttl">Omega Workspace</div>
+    <div class="sub" id="st">Starting&#8230;</div>
+    <div class="bar"><i></i></div>
+  </div>
+<script>
+/* Omega Workspace launcher.
+   Reads version.txt (a commit id, kept current by the Stamp-version GitHub Action)
+   then loads that exact commit of index.html from jsDelivr. Commit-pinned = immutable
+   and instant, no purge needed for the big file. Caches it for instant/offline loads,
+   re-downloading only when the commit changes. No GitHub API calls (no rate limit).
+   To release: just upload a new index.html. The Action handles the rest. */
+(function(){
+  "use strict";
+  var OWNER="omigabeta", REPO="omega-workspace", BRANCH="main", FILE="index.html";
+  var CDN="https://cdn.jsdelivr.net/gh/"+OWNER+"/"+REPO+"@";
+  var VER_URL=CDN+BRANCH+"/version.txt";
+  function appUrl(sha){return CDN+(sha||BRANCH)+"/"+FILE;}
+  var CACHE="omws-app", K_SHA="omws_sha";
+
+  var st=document.getElementById("st");
+  function set(m){if(st)st.textContent=m;}
+  function mb(n){return (n/1048576).toFixed(1)+" MB";}
+  function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+  function lsSet(k,v){try{localStorage.setItem(k,v);}catch(e){}}
+
+  function cacheGet(){return caches.open(CACHE).then(function(c){return c.match("app");}).then(function(r){return r?r.text():null;}).catch(function(){return null;});}
+  function cachePut(text){return caches.open(CACHE).then(function(c){return c.put("app",new Response(text,{headers:{"Content-Type":"text/html; charset=utf-8"}}));}).catch(function(){});}
+
+  function latestSha(){
+    return fetch(VER_URL,{cache:"no-store"}).then(function(r){if(!r.ok)throw new Error("ver "+r.status);return r.text();})
+      .then(function(t){t=(t||"").trim();return t||null;});
+  }
+  function fetchApp(sha){
+    return fetch(appUrl(sha),{cache:"no-store"}).then(function(r){
+      if(!r.ok)throw new Error("HTTP "+r.status);
+      if(!r.body||!r.body.getReader)return r.text();
+      var reader=r.body.getReader(),chunks=[],got=0;
+      return (function pump(){
+        return reader.read().then(function(res){
+          if(res.done){var buf=new Uint8Array(got),o=0;for(var i=0;i<chunks.length;i++){buf.set(chunks[i],o);o+=chunks[i].length;}return new TextDecoder("utf-8").decode(buf);}
+          chunks.push(res.value);got+=res.value.length;set("Downloading workspace&#8230; "+mb(got));return pump();
+        });
+      })();
+    });
+  }
+
+  function run(html){try{document.open();document.write(html);document.close();}catch(e){fail(e);}}
+  function fail(e){
+    var el=document.getElementById("boot");el.className="err";
+    el.innerHTML='<div class="logo">&#937;</div><div class="ttl">Can&#8217;t load the workspace</div>'+
+      '<div class="sub">'+(e&&e.message?String(e.message).replace(/[<>&]/g,""):"Network error")+'</div>'+
+      '<div class="sub" style="color:#9aa4b2">Check your connection, then retry. The first load on a device needs to be online once.</div>'+
+      '<button onclick="location.reload()">Retry</button> <a class="lnk" href="?fresh=1">Force fresh download</a>';
+  }
+
+  if(!("caches" in window)){set("Loading&#8230;");fetchApp(null).then(run).catch(fail);return;}
+
+  var fresh=new URL(location.href).searchParams.has("fresh");
+  var pre=fresh?caches.delete(CACHE).then(function(){try{localStorage.removeItem(K_SHA);}catch(e){}}):Promise.resolve();
+
+  pre.then(function(){
+    var cachedSha=lsGet(K_SHA);
+    return latestSha().catch(function(){return null;}).then(function(sha){
+      // Unchanged since last download -> instant from cache.
+      if(sha&&sha===cachedSha){return cacheGet().then(function(h){if(h){set("Loading&#8230;");run(h);return true;}});}
+      // New, changed, or version.txt unreachable -> download (pinned sha if known, else branch).
+      return fetchApp(sha).then(function(html){
+        set("Finishing&#8230;");
+        return cachePut(html).then(function(){if(sha)lsSet(K_SHA,sha);run(html);return true;});
+      }).catch(function(e){
+        return cacheGet().then(function(h){if(h){set("Offline &#8212; using your saved copy&#8230;");run(h);return true;}throw e;});
+      });
+    });
+  }).catch(fail);
+})();
+</script>
+</body>
+</html>
