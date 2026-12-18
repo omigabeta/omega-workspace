@@ -76,22 +76,43 @@
       '<button onclick="location.reload()">Retry</button> <a class="lnk" href="?fresh=1">Force fresh download</a>';
   }
 
+  // Returns "public", "private" (private or missing), or "unknown" (couldn't check).
+  function repoVisibility(){
+    return fetch("https://api.github.com/repos/"+OWNER+"/"+REPO,{cache:"no-store",headers:{"Accept":"application/vnd.github+json"}})
+      .then(function(r){
+        if(r.status===404)return "private";           // 404 = private or doesn't exist
+        if(!r.ok)return "unknown";                     // 403 rate-limited, etc. -> don't block
+        return r.json().then(function(j){return j&&j.private===true?"private":"public";});
+      }).catch(function(){return "unknown";});          // offline -> don't block
+  }
+  function failPrivate(){
+    var el=document.getElementById("boot");el.className="err";
+    el.innerHTML='<div class="logo">&#937;</div><div class="ttl">Workspace unavailable</div>'+
+      '<div class="sub">The <b>'+OWNER+"/"+REPO+'</b> repository is private, so it can\u2019t be loaded.</div>'+
+      '<div class="sub" style="color:#9aa4b2">Make the repository public on GitHub, then reload \u2014 the launcher can only read public repos.</div>'+
+      '<button onclick="location.reload()">Reload</button>';
+  }
+
   if(!("caches" in window)){set("Loading&#8230;");fetchApp(null).then(run).catch(fail);return;}
 
   var fresh=new URL(location.href).searchParams.has("fresh");
   var pre=fresh?caches.delete(CACHE).then(function(){try{localStorage.removeItem(K_SHA);}catch(e){}}):Promise.resolve();
 
-  pre.then(function(){
+  pre.then(repoVisibility).then(function(vis){
+    if(vis==="private"){failPrivate();return "done";}
+  }).then(function(done){
+    if(done==="done")return;
     var cachedSha=lsGet(K_SHA);
     return latestSha().catch(function(){return null;}).then(function(sha){
-      // Unchanged since last download -> instant from cache.
-      if(sha&&sha===cachedSha){return cacheGet().then(function(h){if(h){set("Loading&#8230;");run(h);return true;}});}
-      // New, changed, or version.txt unreachable -> download (pinned sha if known, else branch).
-      return fetchApp(sha).then(function(html){
-        set("Finishing&#8230;");
-        return cachePut(html).then(function(){if(sha)lsSet(K_SHA,sha);run(html);return true;});
-      }).catch(function(e){
-        return cacheGet().then(function(h){if(h){set("Offline &#8212; using your saved copy&#8230;");run(h);return true;}throw e;});
+      // Unchanged AND still cached -> instant from cache; otherwise download.
+      return (sha&&sha===cachedSha?cacheGet():Promise.resolve(null)).then(function(h){
+        if(h){set("Loading&#8230;");run(h);return true;}
+        return fetchApp(sha).then(function(html){
+          set("Finishing&#8230;");
+          return cachePut(html).then(function(){if(sha)lsSet(K_SHA,sha);run(html);return true;});
+        }).catch(function(e){
+          return cacheGet().then(function(h2){if(h2){set("Offline &#8212; using your saved copy&#8230;");run(h2);return true;}throw e;});
+        });
       });
     });
   }).catch(fail);
